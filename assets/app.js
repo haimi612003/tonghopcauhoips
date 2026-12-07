@@ -1,10 +1,34 @@
 (() => {
   'use strict';
 
-  // ---------- Lưu trữ ----------
-  const LS = { progress: 'tqps.progress.v1', session: 'tqps.session.v1', settings: 'tqps.settings.v1', fixes: 'tqps.fixes.v1', token: 'tqps.ghtoken.v1' };
-  // Nơi lưu các đáp án đã sửa dùng chung cho mọi thiết bị.
-  const GH = { repo: 'haimi612003/tonghopcauhoips', branch: 'main', path: 'data/fixes.json' };
+  // ---------- Các bộ câu hỏi ----------
+  // Mỗi bộ có dữ liệu, tiến độ và đáp án đã sửa riêng.
+  const BANKS = {
+    sang: {
+      label: 'Chị Sang',
+      dir: 'data/sang',
+      prefix: 'tqps.',
+      sets: [['S1', 'Bộ S1'], ['S2', 'Bộ S2']],
+    },
+    xuan: {
+      label: 'Chị Xuân',
+      dir: 'data/xuan',
+      prefix: 'tqps.xuan.',
+      sets: [['keep', 'Giữ nguyên'], ['edited', 'Đã chỉnh sửa']],
+    },
+  };
+  const BANK_KEYS = Object.keys(BANKS);
+  const TOKEN_KEY = 'tqps.ghtoken.v1';
+  const LAST_BANK_KEY = 'tqps.bank';
+  // Repo chứa các file fixes.json dùng chung cho mọi thiết bị.
+  const GH = { repo: 'haimi612003/tonghopcauhoips', branch: 'main' };
+  let bank = 'sang';
+  let LS = {};
+  const lsKeys = (b) => {
+    const pre = BANKS[b].prefix;
+    return { progress: pre + 'progress.v1', session: pre + 'session.v1', settings: pre + 'settings.v1', fixes: pre + 'fixes.v1', token: TOKEN_KEY };
+  };
+  const bankCache = {};
   const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
   const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* bộ nhớ đầy hoặc bị chặn */ } };
 
@@ -12,10 +36,10 @@
 
   let Q = [];
   const byId = new Map();
-  let progress = load(LS.progress, { stats: {}, marks: [] });
-  let marks = new Set(progress.marks || []);
-  let settings = Object.assign({}, DEFAULT_SETTINGS, load(LS.settings, {}));
-  let session = load(LS.session, null);
+  let progress = { stats: {}, marks: [] };
+  let marks = new Set();
+  let settings = { ...DEFAULT_SETTINGS };
+  let session = null;
   let view = 'home';
   let reviewFilter = 'all';
   let browseState = { q: '', set: 'all', filter: 'all', limit: 30 };
@@ -24,7 +48,7 @@
   // Đáp án đã sửa, dạng { [id]: { ans: số thứ tự 1-5, note } }.
   // repoFixes: đã lưu trong data/fixes.json của repo; localFixes: sửa trên trình duyệt này.
   let repoFixes = {};
-  let localFixes = load(LS.fixes, {});
+  let localFixes = {};
 
   const app = document.getElementById('app');
   const LETTERS = 'ABCDE';
@@ -55,6 +79,19 @@
   }
 
   const stat = (id) => progress.stats[id];
+  const refChip = (q) => (q.ref ? `<span class="chip">${esc(q.ref)}</span>` : '');
+  const linkify = (t) => esc(t).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+
+  // Phần giải thích (kết luận rà soát, nguồn tra cứu) nếu bộ câu hỏi có.
+  function explainHtml(q) {
+    const rows = [];
+    if (q.change) rows.push(['Chỉnh sửa', esc(q.change)]);
+    if (q.review) rows.push(['Rà soát', esc(q.review)]);
+    if (q.source) rows.push(['Nguồn', linkify(q.source)]);
+    if (q.topic || q.group) rows.push(['Bài', esc([q.topic, q.group].filter(Boolean).join(' · '))]);
+    if (!rows.length) return '';
+    return `<div class="explain">${rows.map(([k, v]) => `<div><b>${k}:</b> <span>${v}</span></div>`).join('')}</div>`;
+  }
 
   function record(id, chosen) {
     const correct = chosen === byId.get(id).ans;
@@ -201,9 +238,15 @@
     window.scrollTo({ top: 0 });
   }
 
-  function render() {
+  function updateNav() {
+    document.querySelectorAll('.banktabs a').forEach((a) => a.classList.toggle('active', a.dataset.bank === bank));
     const navKey = view === 'browse' || view === 'fixes' ? view : 'home';
     document.querySelectorAll('.topnav a').forEach((a) => a.classList.toggle('active', a.dataset.act === navKey));
+  }
+
+  function render() {
+    updateNav();
+    if (!Q.length) { app.innerHTML = '<p class="loading">Đang tải câu hỏi…</p>'; return; }
     if (view === 'quiz' && session && !session.submitted) return renderQuiz();
     if (view === 'result' && session && session.submitted) return renderResult();
     if (view === 'review' && session && session.submitted) return renderReview();
@@ -228,11 +271,13 @@
     const pct = done ? Math.round((right / done) * 100) : 0;
     const resumable = session && !session.submitted;
     const s = settings;
-    const s1 = Q.filter((q) => q.src === 'S1').length, s2 = Q.filter((q) => q.src === 'S2').length;
+    const B = BANKS[bank];
+    const setCount = (v) => Q.filter((q) => q.src === v).length;
     const unseen = total - done;
 
     app.innerHTML = `
       <section class="hero">
+        <div class="eyebrow">Bộ câu hỏi ${esc(B.label)}</div>
         <h1>Ôn tập trắc nghiệm Sản phụ khoa</h1>
         <p>${total} câu hỏi. Tiến độ được lưu tự động trên trình duyệt này.</p>
       </section>
@@ -285,8 +330,8 @@
           ${seg('pool', [['all', 'Tất cả'], ['new', `Chưa làm (${unseen})`], ['wrong', `Câu sai (${wrong})`], ['marked', `Đánh dấu (${marks.size})`]], s.pool)}
         </div>
         <div class="field">
-          <label>Bộ đề</label>
-          ${seg('set', [['all', `Cả hai (${total})`], ['S1', `Bộ S1 (${s1})`], ['S2', `Bộ S2 (${s2})`]], s.set)}
+          <label>Nhóm câu</label>
+          ${seg('set', [['all', `Tất cả (${total})`], ...B.sets.map(([v, l]) => [v, `${l} (${setCount(v)})`])], s.set)}
         </div>
         <div class="row">
           <div class="field">
@@ -370,7 +415,7 @@
       feedback = `<div class="feedback ${ok ? 'ok' : 'bad'}" role="status">
         <div>${ok ? '<strong>Chính xác!</strong>' : `<strong>Chưa đúng.</strong> Đáp án đúng là <b>${letter}</b>.`}</div>
         <button class="editlink" data-act="edit" data-id="${id}" data-order="${order.join(',')}">✎ Sửa đáp án</button>
-      </div>${fixedNote}`;
+      </div>${fixedNote}${explainHtml(q)}`;
     }
 
     const grid = s.ids.map((qid, k) => {
@@ -398,7 +443,7 @@
           <article class="qcard">
             <div class="qmeta">
               <span class="chip">Câu số ${q.id}</span>
-              <span class="chip">${esc(q.ref || q.src)}</span>
+              ${refChip(q)}
               ${q.level ? `<span class="chip">${esc(q.level)}</span>` : ''}
               ${isFixed(q) ? '<span class="chip chip-fix">Đã sửa đáp án</span>' : ''}
               <button class="mark ${marks.has(id) ? 'on' : ''}" data-act="mark" data-id="${id}">${marks.has(id) ? '★ Đã đánh dấu' : '☆ Đánh dấu'}</button>
@@ -527,7 +572,7 @@
       <div class="qmeta">
         ${opts.num ? `<span class="chip">${opts.num}</span>` : ''}
         <span class="chip">Câu số ${q.id}</span>
-        <span class="chip">${esc(q.ref || q.src)}</span>
+        ${refChip(q)}
         ${tag}${hist}
         ${isFixed(q) ? '<span class="chip chip-fix">Đã sửa đáp án</span>' : ''}
         ${opts.unsynced ? '<span class="tag warn">Chưa lưu lên GitHub</span>' : ''}
@@ -540,6 +585,7 @@
         const cls = oi === q.ans ? 'correct' : oi === chosen ? 'wrong' : '';
         return `<li class="${cls}"><span class="key">${LETTERS[k]}</span><span>${esc(q.opts[oi])}</span>${oi === chosen ? '<em>Bạn chọn</em>' : ''}</li>`;
       }).join('')}</ul>
+      ${explainHtml(q)}
     </article>`;
   }
 
@@ -571,7 +617,7 @@
       <div class="panel browse-tools">
         <input type="search" id="b-q" placeholder="Tìm theo nội dung câu hỏi, phương án hoặc số câu…" value="${esc(b.q)}" autocomplete="off">
         <div class="browse-filters">
-          ${seg('b-set', [['all', 'Cả hai bộ'], ['S1', 'S1'], ['S2', 'S2']], b.set)}
+          ${seg('b-set', [['all', 'Tất cả'], ...BANKS[bank].sets], b.set)}
           ${seg('b-filter', [['all', 'Tất cả'], ['new', 'Chưa làm'], ['wrong', 'Câu sai'], ['marked', 'Đánh dấu']], b.filter)}
         </div>
       </div>
@@ -592,7 +638,7 @@
     if (terms.length) {
       list = list.filter((q) => {
         if (terms.length === 1 && /^\d+$/.test(terms[0]) && String(q.id) === terms[0]) return true;
-        q._f = q._f || fold(`${q.q} ${q.opts.join(' ')} ${q.ref}`);
+        q._f = q._f || fold([q.q, ...q.opts, q.ref, q.topic, q.group, q.review, q.source].filter(Boolean).join(' '));
         return terms.every((t) => q._f.includes(t));
       });
     }
@@ -616,7 +662,7 @@
       <form method="dialog">
         <div class="editor-head">
           <h2>Sửa đáp án đúng</h2>
-          <span class="muted">Câu số ${q.id} · ${esc(q.ref || q.src)}</span>
+          <span class="muted">${esc(BANKS[bank].label)} · Câu số ${q.id}${q.ref ? ` · ${esc(q.ref)}` : ''}</span>
         </div>
         <p class="editor-q">${esc(q.q)}</p>
         <div class="eopts">${ord.map((oi, k) => `
@@ -678,7 +724,7 @@
     app.innerHTML = `
       <div class="pagehead"><h1>Đáp án đã sửa</h1></div>
       <section class="panel sync">
-        <h2>Lưu lên GitHub</h2>
+        <h2>Lưu lên GitHub · bộ ${esc(BANKS[bank].label)}</h2>
         <p>${pending.length
           ? `Có <b>${pending.length}</b> câu bạn đã sửa trên trình duyệt này nhưng <b>chưa lưu lên GitHub</b>. Khi lưu, mọi thiết bị mở website đều thấy đáp án mới (sau khoảng 1–10 phút).`
           : 'Mọi đáp án đã sửa đều đã được lưu lên GitHub.'}</p>
@@ -729,7 +775,7 @@
     if (!token || !ids.length) return;
     btn.disabled = true;
     btn.textContent = 'Đang lưu…';
-    const api = `https://api.github.com/repos/${GH.repo}/contents/${GH.path}`;
+    const api = `https://api.github.com/repos/${GH.repo}/contents/${BANKS[bank].dir}/fixes.json`;
     const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
     try {
       let sha, remote = {};
@@ -738,7 +784,7 @@
       else if (r.status !== 404) throw r;
       const merged = mergedFixes(remote);
       const body = {
-        message: `Sửa đáp án câu ${ids.sort((a, b) => a - b).join(', ')}`,
+        message: `[${BANKS[bank].label}] Sửa đáp án câu ${ids.sort((a, b) => a - b).join(', ')}`,
         content: b64encode(JSON.stringify(merged, null, 2) + '\n'),
         branch: GH.branch,
         ...(sha ? { sha } : {}),
@@ -802,6 +848,13 @@
   });
 
   document.querySelector('.topbar').addEventListener('click', (e) => {
+    const bt = e.target.closest('[data-bank]');
+    if (bt) {
+      e.preventDefault();
+      if (bt.dataset.bank !== bank) location.hash = bt.dataset.bank;
+      else go('home');
+      return;
+    }
     const t = e.target.closest('[data-act]');
     if (!t) return;
     e.preventDefault();
@@ -898,28 +951,83 @@
     if (e.key === 'ArrowLeft') { e.preventDefault(); return move(-1); }
   });
 
-  // ---------- Khởi động ----------
-  Promise.all([
-    fetch('data/questions.json', { cache: 'no-cache' }).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }),
-    fetch('data/fixes.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
-  ])
-    .then(([data, fixes]) => {
-      Q = data;
-      Q.forEach((q) => { q.orig = q.ans; byId.set(q.id, q); });
-      repoFixes = fixes && typeof fixes === 'object' ? fixes : {};
-      applyFixes();
-      // Bỏ phiên làm bài nếu dữ liệu câu hỏi đã thay đổi
-      if (session && !session.ids.every((id, i) => byId.has(id) && session.orders[i].length === byId.get(id).opts.length)) {
-        session = null;
-        saveSession();
-      }
-      if (session && !session.submitted && session.mode === 'exam' && Date.now() > session.started + session.duration) {
-        finishSession();
-        return;
-      }
-      render();
-    })
-    .catch(() => {
-      app.innerHTML = '<p class="empty">Không tải được dữ liệu câu hỏi. Hãy tải lại trang.</p>';
+  // ---------- Khởi động & chuyển bộ câu hỏi ----------
+  function fetchBank(b) {
+    if (bankCache[b]) return Promise.resolve(bankCache[b]);
+    const dir = BANKS[b].dir;
+    return Promise.all([
+      fetch(`${dir}/questions.json`, { cache: 'no-cache' }).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }),
+      fetch(`${dir}/fixes.json`, { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
+    ]).then(([data, fixes]) => {
+      data.forEach((q) => { q.orig = q.ans; });
+      bankCache[b] = { Q: data, repoFixes: fixes && typeof fixes === 'object' ? fixes : {} };
+      return bankCache[b];
     });
+  }
+
+  function activateBank(b) {
+    clearInterval(timerId);
+    timerId = null;
+    if (bankCache[bank]) bankCache[bank].repoFixes = repoFixes;
+    bank = b;
+    try { localStorage.setItem(LAST_BANK_KEY, b); } catch { /* bỏ qua */ }
+    LS = lsKeys(b);
+    progress = load(LS.progress, { stats: {}, marks: [] });
+    marks = new Set(progress.marks || []);
+    settings = Object.assign({}, DEFAULT_SETTINGS, load(LS.settings, {}));
+    if (settings.set !== 'all' && !BANKS[b].sets.some(([v]) => v === settings.set)) settings.set = 'all';
+    session = load(LS.session, null);
+    localFixes = load(LS.fixes, {});
+    reviewFilter = 'all';
+    browseState = { q: '', set: 'all', filter: 'all', limit: 30 };
+    gridOpen = false;
+    view = 'home';
+    document.title = `Ôn tập Sản phụ khoa · ${BANKS[b].label}`;
+    Q = [];
+    byId.clear();
+    render();
+    return fetchBank(b)
+      .then((data) => {
+        if (bank !== b) return;
+        Q = data.Q;
+        repoFixes = data.repoFixes;
+        byId.clear();
+        Q.forEach((q) => byId.set(q.id, q));
+        applyFixes();
+        // Bỏ phiên làm bài nếu dữ liệu câu hỏi đã thay đổi
+        if (session && !session.ids.every((id, i) => byId.has(id) && session.orders[i].length === byId.get(id).opts.length)) {
+          session = null;
+          saveSession();
+        }
+        if (session && !session.submitted && session.mode === 'exam' && Date.now() > session.started + session.duration) {
+          finishSession();
+          return;
+        }
+        render();
+        window.scrollTo({ top: 0 });
+      })
+      .catch(() => {
+        if (bank === b) app.innerHTML = '<p class="empty">Không tải được dữ liệu câu hỏi. Hãy tải lại trang.</p>';
+      });
+  }
+
+  const bankFromHash = () => {
+    const h = location.hash.replace('#', '');
+    return BANK_KEYS.includes(h) ? h : null;
+  };
+  window.addEventListener('hashchange', () => {
+    const b = bankFromHash();
+    if (b && b !== bank) activateBank(b);
+  });
+
+  // Chiều cao thanh trên cùng, để thanh làm bài dính ngay bên dưới.
+  const topbar = document.querySelector('.topbar');
+  const setTopbarH = () => document.documentElement.style.setProperty('--topbar-h', `${topbar.offsetHeight}px`);
+  new ResizeObserver(setTopbarH).observe(topbar);
+  setTopbarH();
+
+  let first = bankFromHash() || localStorage.getItem(LAST_BANK_KEY);
+  if (!BANK_KEYS.includes(first)) first = 'sang';
+  if (location.hash.replace('#', '') !== first) history.replaceState(null, '', `#${first}`);
+  activateBank(first);
 })();

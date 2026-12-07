@@ -62,7 +62,7 @@ a { color: var(--accent); }
 /* Thanh trên cùng */
 .topbar {
   position: sticky; top: 0; z-index: 20;
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  display: flex; align-items: center; gap: 14px;
   padding: 10px max(16px, calc((100% - 1048px) / 2));
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   backdrop-filter: saturate(1.4) blur(10px);
@@ -74,7 +74,23 @@ a { color: var(--accent); }
   width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
   background: var(--accent); color: #fff; font-size: 16px;
 }
-.topnav { display: flex; gap: 4px; flex: none; }
+.topnav { display: flex; gap: 4px; flex: none; margin-left: auto; }
+.banktabs {
+  display: flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--surface-2); flex: none;
+}
+.banktabs a {
+  padding: 5px 14px; border-radius: 999px; color: var(--muted); text-decoration: none; font-weight: 600; font-size: 15px; white-space: nowrap;
+}
+.banktabs a:hover { color: var(--text); }
+.banktabs a.active { background: var(--surface); color: var(--accent-strong); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+.eyebrow { font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); margin-bottom: 2px; }
+.explain {
+  margin-top: 10px; padding: 10px 14px; border-radius: 10px; background: var(--surface-2);
+  font-size: 14px; line-height: 1.5; display: flex; flex-direction: column; gap: 4px;
+}
+.explain b { color: var(--text); }
+.explain span { color: var(--muted); white-space: pre-line; }
+.explain a { word-break: break-all; }
 .topnav a { white-space: nowrap; padding: 6px 12px; border-radius: 999px; color: var(--muted); text-decoration: none; font-weight: 500; }
 .topnav a.active { background: var(--accent-soft); color: var(--accent-strong); }
 
@@ -169,7 +185,7 @@ input[type="number"]:focus, input[type="search"]:focus { border-color: var(--acc
 
 /* Làm bài */
 .qbar {
-  position: sticky; top: 51px; z-index: 10;
+  position: sticky; top: var(--topbar-h, 51px); z-index: 10;
   display: flex; align-items: center; gap: 12px;
   margin: -20px -16px 16px; padding: 10px 16px;
   background: var(--bg); border-bottom: 1px solid var(--line);
@@ -230,7 +246,7 @@ input[type="number"]:focus, input[type="search"]:focus { border-color: var(--acc
 .hint { margin: 14px 0 0; font-size: 12.5px; color: var(--muted); text-align: center; }
 
 .gridpanel {
-  position: sticky; top: 118px;
+  position: sticky; top: calc(var(--topbar-h, 51px) + 67px);
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 16px; box-shadow: var(--shadow); max-height: calc(100vh - 140px); overflow: auto;
 }
@@ -398,7 +414,13 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .
 }
 @media (max-width: 560px) {
   .container { padding: 14px 12px 48px; }
-  .qbar { margin: -14px -12px 12px; padding: 8px 12px; gap: 8px; top: 51px; }
+  .qbar { margin: -14px -12px 12px; padding: 8px 12px; gap: 8px; }
+  .topbar { flex-wrap: wrap; row-gap: 6px; padding-top: 8px; padding-bottom: 8px; }
+  .brand { display: none; }
+  .banktabs { flex: 1 1 100%; }
+  .banktabs a { flex: 1; text-align: center; }
+  .topnav { flex: 1 1 100%; margin-left: 0; justify-content: space-between; }
+  .topnav a { flex: 1; text-align: center; }
   .qbar .lbl { display: none; }
   .qbar .btn.sm { font-size: 18px; padding: 4px 10px; }
   .timer { min-width: 0; padding: 4px 8px; font-size: 15px; }
