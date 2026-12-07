@@ -2,7 +2,9 @@
   'use strict';
 
   // ---------- Lưu trữ ----------
-  const LS = { progress: 'tqps.progress.v1', session: 'tqps.session.v1', settings: 'tqps.settings.v1' };
+  const LS = { progress: 'tqps.progress.v1', session: 'tqps.session.v1', settings: 'tqps.settings.v1', fixes: 'tqps.fixes.v1', token: 'tqps.ghtoken.v1' };
+  // Nơi lưu các đáp án đã sửa dùng chung cho mọi thiết bị.
+  const GH = { repo: 'haimi612003/tonghopcauhoips', branch: 'main', path: 'data/fixes.json' };
   const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
   const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* bộ nhớ đầy hoặc bị chặn */ } };
 
@@ -19,6 +21,10 @@
   let browseState = { q: '', set: 'all', filter: 'all', limit: 30 };
   let gridOpen = false;
   let timerId = null;
+  // Đáp án đã sửa, dạng { [id]: { ans: số thứ tự 1-5, note } }.
+  // repoFixes: đã lưu trong data/fixes.json của repo; localFixes: sửa trên trình duyệt này.
+  let repoFixes = {};
+  let localFixes = load(LS.fixes, {});
 
   const app = document.getElementById('app');
   const LETTERS = 'ABCDE';
@@ -29,7 +35,7 @@
 
   // ---------- Tiện ích ----------
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const fold = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+  const fold = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
   const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
   const fmtTime = (ms) => {
     const t = Math.max(0, Math.round(ms / 1000));
@@ -50,12 +56,62 @@
 
   const stat = (id) => progress.stats[id];
 
-  function record(id, correct) {
+  function record(id, chosen) {
+    const correct = chosen === byId.get(id).ans;
     const s = progress.stats[id] || { c: 0, w: 0 };
     correct ? s.c++ : s.w++;
     s.last = correct;
+    s.a = chosen;
     s.t = Date.now();
     progress.stats[id] = s;
+  }
+
+  // ---------- Sửa đáp án ----------
+  const fixOf = (id) => localFixes[id] || repoFixes[id] || null;
+  const isFixed = (q) => q.ans !== q.orig;
+
+  function applyFixes() {
+    Q.forEach((q) => {
+      const f = fixOf(q.id);
+      const a = f ? Number(f.ans) - 1 : q.orig;
+      q.ans = Number.isInteger(a) && a >= 0 && a < q.opts.length ? a : q.orig;
+      q.note = f && f.note ? f.note : '';
+    });
+  }
+
+  // Khi đáp án đổi, chấm lại lần trả lời gần nhất của câu đó.
+  function regrade(id) {
+    const s = progress.stats[id];
+    const q = byId.get(id);
+    if (!s || s.a === undefined || s.a === null) return;
+    const now = s.a === q.ans;
+    if (now === s.last) return;
+    if (now) { s.c++; s.w = Math.max(0, s.w - 1); } else { s.w++; s.c = Math.max(0, s.c - 1); }
+    s.last = now;
+  }
+
+  function setFix(id, ansIdx, note) {
+    const q = byId.get(id);
+    const repo = repoFixes[id];
+    const repoAns = repo ? Number(repo.ans) - 1 : q.orig;
+    const repoNote = repo && repo.note ? repo.note : '';
+    if (ansIdx === repoAns && note === repoNote) delete localFixes[id];
+    else localFixes[id] = { ans: ansIdx + 1, note, t: Date.now() };
+    save(LS.fixes, localFixes);
+    applyFixes();
+    regrade(id);
+    saveProgress();
+  }
+
+  // Các câu sửa trên máy này nhưng chưa lưu lên repo.
+  function unsyncedIds() {
+    return Object.keys(localFixes).filter((id) => {
+      const q = byId.get(Number(id));
+      if (!q) return false;
+      const l = localFixes[id], r = repoFixes[id];
+      const rAns = r ? Number(r.ans) : q.orig + 1;
+      return Number(l.ans) !== rAns || (l.note || '') !== ((r && r.note) || '');
+    }).map(Number);
   }
 
   function toggleMark(id) {
@@ -114,7 +170,7 @@
     if (session.mode === 'exam') {
       session.ids.forEach((id, i) => {
         const a = session.answers[i];
-        if (a !== null) record(id, a === byId.get(id).ans);
+        if (a !== null) record(id, a);
       });
       saveProgress();
     }
@@ -146,14 +202,13 @@
   }
 
   function render() {
-    document.querySelectorAll('.topnav a').forEach((a) => {
-      const act = a.dataset.act;
-      a.classList.toggle('active', (act === 'browse') === (view === 'browse'));
-    });
+    const navKey = view === 'browse' || view === 'fixes' ? view : 'home';
+    document.querySelectorAll('.topnav a').forEach((a) => a.classList.toggle('active', a.dataset.act === navKey));
     if (view === 'quiz' && session && !session.submitted) return renderQuiz();
     if (view === 'result' && session && session.submitted) return renderResult();
     if (view === 'review' && session && session.submitted) return renderReview();
     if (view === 'browse') return renderBrowse();
+    if (view === 'fixes') return renderFixes();
     view = 'home';
     renderHome();
   }
@@ -262,7 +317,10 @@
       </section>
 
       <section class="foot-links">
-        <a href="#" data-act="browse">Tra cứu toàn bộ câu hỏi và đáp án</a>
+        <span class="foot-left">
+          <a href="#" data-act="browse">Tra cứu toàn bộ câu hỏi và đáp án</a>
+          <a href="#" data-act="fixes">Đáp án đã sửa (${Q.filter(isFixed).length})</a>
+        </span>
         <button class="linkish danger" data-act="reset">Xoá toàn bộ tiến độ</button>
       </section>`;
     updateSizeNote();
@@ -306,8 +364,13 @@
     if (revealed) {
       const ok = chosen === q.ans;
       const letter = LETTERS[order.indexOf(q.ans)];
+      const fixedNote = isFixed(q)
+        ? `<div class="fixnote">Đáp án đã được sửa (đề gốc ghi <b>${LETTERS[order.indexOf(q.orig)]}</b>)${q.note ? `: ${esc(q.note)}` : ''}</div>`
+        : '';
       feedback = `<div class="feedback ${ok ? 'ok' : 'bad'}" role="status">
-        ${ok ? '<strong>Chính xác!</strong>' : `<strong>Chưa đúng.</strong> Đáp án đúng là <b>${letter}</b>.`}</div>`;
+        <div>${ok ? '<strong>Chính xác!</strong>' : `<strong>Chưa đúng.</strong> Đáp án đúng là <b>${letter}</b>.`}</div>
+        <button class="editlink" data-act="edit" data-id="${id}" data-order="${order.join(',')}">✎ Sửa đáp án</button>
+      </div>${fixedNote}`;
     }
 
     const grid = s.ids.map((qid, k) => {
@@ -337,6 +400,7 @@
               <span class="chip">Câu số ${q.id}</span>
               <span class="chip">${esc(q.ref || q.src)}</span>
               ${q.level ? `<span class="chip">${esc(q.level)}</span>` : ''}
+              ${isFixed(q) ? '<span class="chip chip-fix">Đã sửa đáp án</span>' : ''}
               <button class="mark ${marks.has(id) ? 'on' : ''}" data-act="mark" data-id="${id}">${marks.has(id) ? '★ Đã đánh dấu' : '☆ Đánh dấu'}</button>
             </div>
             <h2 class="qtext">${esc(q.q)}</h2>
@@ -395,7 +459,7 @@
     if (s.mode === 'practice') {
       if (s.answers[i] !== null) return;
       s.answers[i] = oi;
-      record(s.ids[i], oi === byId.get(s.ids[i]).ans);
+      record(s.ids[i], oi);
       saveProgress();
     } else {
       s.answers[i] = s.answers[i] === oi ? null : oi;
@@ -465,9 +529,13 @@
         <span class="chip">Câu số ${q.id}</span>
         <span class="chip">${esc(q.ref || q.src)}</span>
         ${tag}${hist}
+        ${isFixed(q) ? '<span class="chip chip-fix">Đã sửa đáp án</span>' : ''}
+        ${opts.unsynced ? '<span class="tag warn">Chưa lưu lên GitHub</span>' : ''}
+        <button class="editbtn" data-act="edit" data-id="${q.id}" data-order="${ord.join(',')}">✎ Sửa đáp án</button>
         <button class="mark ${marks.has(q.id) ? 'on' : ''}" data-act="mark" data-id="${q.id}">${marks.has(q.id) ? '★' : '☆'}</button>
       </div>
       <h3 class="qtext">${esc(q.q)}</h3>
+      ${isFixed(q) ? `<p class="fixnote">Đề gốc ghi đáp án <b>${LETTERS[ord.indexOf(q.orig)]}</b>${q.note ? ` · ${esc(q.note)}` : ''}</p>` : ''}
       <ul class="ropts">${ord.map((oi, k) => {
         const cls = oi === q.ans ? 'correct' : oi === chosen ? 'wrong' : '';
         return `<li class="${cls}"><span class="key">${LETTERS[k]}</span><span>${esc(q.opts[oi])}</span>${oi === chosen ? '<em>Bạn chọn</em>' : ''}</li>`;
@@ -533,6 +601,170 @@
       <p class="muted count">${list.length} câu</p>
       <div class="rlist">${shown.map((q) => reviewItem(q, undefined, null, { history: true })).join('') || '<p class="empty">Không tìm thấy câu nào.</p>'}</div>
       ${list.length > b.limit ? `<div class="more"><button class="btn" data-act="more">Xem thêm (${list.length - b.limit} câu)</button></div>` : ''}`;
+  }
+
+  // ---------- Hộp thoại sửa đáp án ----------
+  function openEditor(id, order) {
+    const q = byId.get(id);
+    if (!q) return;
+    const ord = order && order.length === q.opts.length ? order : q.opts.map((_, i) => i);
+    document.getElementById('editor')?.remove();
+    const dlg = document.createElement('dialog');
+    dlg.id = 'editor';
+    dlg.className = 'editor';
+    dlg.innerHTML = `
+      <form method="dialog">
+        <div class="editor-head">
+          <h2>Sửa đáp án đúng</h2>
+          <span class="muted">Câu số ${q.id} · ${esc(q.ref || q.src)}</span>
+        </div>
+        <p class="editor-q">${esc(q.q)}</p>
+        <div class="eopts">${ord.map((oi, k) => `
+          <label class="eopt">
+            <input type="radio" name="ans" value="${oi}" ${oi === q.ans ? 'checked' : ''}>
+            <span class="key">${LETTERS[k]}</span>
+            <span class="eopt-text">${esc(q.opts[oi])}</span>
+            ${oi === q.orig ? '<em>đề gốc</em>' : ''}
+          </label>`).join('')}
+        </div>
+        <label class="field">
+          <span class="flabel">Ghi chú (không bắt buộc)</span>
+          <textarea name="note" rows="2" maxlength="500" placeholder="Ví dụ: theo Hướng dẫn quốc gia 2016, trang 45">${esc(q.note)}</textarea>
+        </label>
+        <p class="muted small">Thay đổi được lưu ngay trên trình duyệt này. Muốn mọi thiết bị đều thấy, vào mục <b>Đã sửa</b> và bấm lưu lên GitHub.</p>
+        <div class="editor-actions">
+          ${isFixed(q) ? '<button type="button" class="btn ghost" data-ed="restore">Khôi phục đáp án gốc</button>' : '<span></span>'}
+          <div>
+            <button type="button" class="btn" data-ed="cancel">Huỷ</button>
+            <button type="submit" class="btn primary" data-ed="save">Lưu</button>
+          </div>
+        </div>
+      </form>`;
+    document.body.appendChild(dlg);
+    const close = () => { dlg.close(); dlg.remove(); };
+    const done = () => { close(); refreshAfterFix(); };
+    dlg.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-ed]');
+      if (e.target === dlg) return close();
+      if (!b || b.dataset.ed === 'save') return;
+      e.preventDefault();
+      if (b.dataset.ed === 'cancel') return close();
+      if (b.dataset.ed === 'restore') { setFix(id, q.orig, ''); return done(); }
+    });
+    dlg.querySelector('form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const picked = dlg.querySelector('input[name=ans]:checked');
+      if (!picked) return;
+      setFix(id, Number(picked.value), dlg.querySelector('textarea').value.trim());
+      done();
+    });
+    dlg.addEventListener('cancel', () => setTimeout(() => dlg.remove(), 0));
+    dlg.showModal();
+  }
+
+  function refreshAfterFix() {
+    if (view === 'quiz') return renderQuiz();
+    if (view === 'review') return renderReview();
+    if (view === 'browse') return renderBrowseResults();
+    if (view === 'fixes') return renderFixes();
+    render();
+  }
+
+  // ---------- Trang "Đã sửa" ----------
+  function renderFixes(msg = '', msgTone = '') {
+    const pending = unsyncedIds();
+    const list = Q.filter((q) => isFixed(q) || pending.includes(q.id));
+    const token = localStorage.getItem(LS.token);
+    app.innerHTML = `
+      <div class="pagehead"><h1>Đáp án đã sửa</h1></div>
+      <section class="panel sync">
+        <h2>Lưu lên GitHub</h2>
+        <p>${pending.length
+          ? `Có <b>${pending.length}</b> câu bạn đã sửa trên trình duyệt này nhưng <b>chưa lưu lên GitHub</b>. Khi lưu, mọi thiết bị mở website đều thấy đáp án mới (sau khoảng 1–10 phút).`
+          : 'Mọi đáp án đã sửa đều đã được lưu lên GitHub.'}</p>
+        ${token ? `
+          <div class="sync-row">
+            <button class="btn primary" data-act="sync" ${pending.length ? '' : 'disabled'}>Lưu ${pending.length || ''} thay đổi lên GitHub</button>
+            <button class="btn ghost sm" data-act="clear-token">Xoá token</button>
+          </div>` : `
+          <details class="token-help" open>
+            <summary>Cần nhập token GitHub một lần trên mỗi thiết bị</summary>
+            <ol>
+              <li>Mở <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">trang tạo token của GitHub</a>.</li>
+              <li><b>Repository access</b>: chọn <i>Only select repositories</i> → <code>${GH.repo.split('/')[1]}</code>.</li>
+              <li><b>Permissions</b> → <b>Contents</b>: <i>Read and write</i>. Bấm <i>Generate token</i> rồi dán vào ô dưới.</li>
+            </ol>
+            <p class="muted small">Token chỉ lưu trên trình duyệt này và chỉ được gửi tới api.github.com.</p>
+          </details>
+          <div class="sync-row">
+            <input type="password" id="gh-token" placeholder="github_pat_…" autocomplete="off">
+            <button class="btn primary" data-act="save-token">Lưu token</button>
+          </div>`}
+        <p id="sync-msg" class="sync-msg ${msgTone}">${msg}</p>
+        <button class="linkish" data-act="download-fixes">Tải file fixes.json về máy</button>
+      </section>
+      <p class="muted count">${list.length} câu đã sửa đáp án. Bấm “Sửa đáp án” trong lúc luyện tập, xem lại bài hoặc tra cứu để thêm.</p>
+      <div class="rlist">${list.map((q) => reviewItem(q, undefined, null, { unsynced: pending.includes(q.id) })).join('') || '<p class="empty">Chưa sửa câu nào.</p>'}</div>`;
+  }
+
+  function mergedFixes(base) {
+    const out = { ...base };
+    unsyncedIds().forEach((id) => {
+      const l = localFixes[id];
+      const q = byId.get(id);
+      if (Number(l.ans) === q.orig + 1 && !l.note) delete out[id];
+      else out[id] = { ans: Number(l.ans), orig: q.orig + 1, ...(l.note ? { note: l.note } : {}) };
+    });
+    const sorted = {};
+    Object.keys(out).sort((a, b) => a - b).forEach((k) => { sorted[k] = out[k]; });
+    return sorted;
+  }
+
+  const b64encode = (str) => { const bytes = new TextEncoder().encode(str); let bin = ''; bytes.forEach((b) => { bin += String.fromCharCode(b); }); return btoa(bin); };
+  const b64decode = (b64) => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\s/g, '')), (c) => c.charCodeAt(0)));
+
+  async function syncToGitHub(btn) {
+    const token = localStorage.getItem(LS.token);
+    const ids = unsyncedIds();
+    if (!token || !ids.length) return;
+    btn.disabled = true;
+    btn.textContent = 'Đang lưu…';
+    const api = `https://api.github.com/repos/${GH.repo}/contents/${GH.path}`;
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+    try {
+      let sha, remote = {};
+      const r = await fetch(`${api}?ref=${GH.branch}`, { headers, cache: 'no-store' });
+      if (r.ok) { const j = await r.json(); sha = j.sha; remote = JSON.parse(b64decode(j.content) || '{}'); }
+      else if (r.status !== 404) throw r;
+      const merged = mergedFixes(remote);
+      const body = {
+        message: `Sửa đáp án câu ${ids.sort((a, b) => a - b).join(', ')}`,
+        content: b64encode(JSON.stringify(merged, null, 2) + '\n'),
+        branch: GH.branch,
+        ...(sha ? { sha } : {}),
+      };
+      const w = await fetch(api, { method: 'PUT', headers, body: JSON.stringify(body) });
+      if (!w.ok) throw w;
+      repoFixes = merged;
+      applyFixes();
+      renderFixes(`Đã lưu ${ids.length} thay đổi lên GitHub. Các thiết bị khác sẽ thấy sau khoảng 1–10 phút.`, 'ok');
+    } catch (err) {
+      const st = err && err.status;
+      const why = st === 401 ? 'Token không hợp lệ hoặc đã hết hạn.'
+        : st === 403 || st === 404 ? 'Token không có quyền ghi vào repo (cần quyền Contents: Read and write cho đúng repo).'
+        : st === 409 || st === 422 ? 'File trên GitHub vừa thay đổi. Hãy bấm lưu lại lần nữa.'
+        : 'Không kết nối được tới GitHub. Kiểm tra mạng rồi thử lại.';
+      renderFixes(`Chưa lưu được: ${why}`, 'bad');
+    }
+  }
+
+  function downloadFixes() {
+    const blob = new Blob([JSON.stringify(mergedFixes(repoFixes), null, 2) + '\n'], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'fixes.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 
   // ---------- Sự kiện ----------
@@ -620,6 +852,19 @@
         return startSession(ids, 'practice', { shuffleO: settings.shuffleO });
       }
       case 'more': browseState.limit += 30; return renderBrowseResults();
+      case 'fixes': return go('fixes');
+      case 'edit': return openEditor(Number(t.dataset.id), t.dataset.order ? t.dataset.order.split(',').map(Number) : null);
+      case 'save-token': {
+        const v = document.getElementById('gh-token').value.trim();
+        if (!v) return;
+        localStorage.setItem(LS.token, v);
+        return renderFixes();
+      }
+      case 'clear-token':
+        if (confirm('Xoá token GitHub khỏi trình duyệt này?')) { localStorage.removeItem(LS.token); renderFixes(); }
+        return;
+      case 'sync': return syncToGitHub(t);
+      case 'download-fixes': return downloadFixes();
     }
   }
 
@@ -642,7 +887,7 @@
   });
 
   document.addEventListener('keydown', (e) => {
-    if (view !== 'quiz' || !session || session.submitted) return;
+    if (view !== 'quiz' || !session || session.submitted || document.querySelector('dialog[open]')) return;
     if (e.target.matches('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
     const k = e.key.toUpperCase();
     const order = session.orders[session.idx];
@@ -654,11 +899,15 @@
   });
 
   // ---------- Khởi động ----------
-  fetch('data/questions.json', { cache: 'no-cache' })
-    .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
-    .then((data) => {
+  Promise.all([
+    fetch('data/questions.json', { cache: 'no-cache' }).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }),
+    fetch('data/fixes.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
+  ])
+    .then(([data, fixes]) => {
       Q = data;
-      Q.forEach((q) => byId.set(q.id, q));
+      Q.forEach((q) => { q.orig = q.ans; byId.set(q.id, q); });
+      repoFixes = fixes && typeof fixes === 'object' ? fixes : {};
+      applyFixes();
       // Bỏ phiên làm bài nếu dữ liệu câu hỏi đã thay đổi
       if (session && !session.ids.every((id, i) => byId.has(id) && session.orders[i].length === byId.get(id).opts.length)) {
         session = null;
