@@ -5,13 +5,15 @@
   // Mỗi bộ có dữ liệu, tiến độ và đáp án đã sửa riêng.
   const BANKS = {
     sang: {
-      label: 'Chị Sang',
+      label: 'A',
+      hash: 'a',
       dir: 'data/sang',
       prefix: 'tqps.',
       sets: [['S1', 'Bộ S1'], ['S2', 'Bộ S2']],
     },
     xuan: {
-      label: 'Chị Xuân',
+      label: 'B',
+      hash: 'b',
       dir: 'data/xuan',
       prefix: 'tqps.xuan.',
       sets: [['keep', 'Giữ nguyên'], ['edited', 'Đã chỉnh sửa']],
@@ -662,7 +664,7 @@
       <form method="dialog">
         <div class="editor-head">
           <h2>Sửa đáp án đúng</h2>
-          <span class="muted">${esc(BANKS[bank].label)} · Câu số ${q.id}${q.ref ? ` · ${esc(q.ref)}` : ''}</span>
+          <span class="muted">Bộ ${esc(BANKS[bank].label)} · Câu số ${q.id}${q.ref ? ` · ${esc(q.ref)}` : ''}</span>
         </div>
         <p class="editor-q">${esc(q.q)}</p>
         <div class="eopts">${ord.map((oi, k) => `
@@ -784,7 +786,7 @@
       else if (r.status !== 404) throw r;
       const merged = mergedFixes(remote);
       const body = {
-        message: `[${BANKS[bank].label}] Sửa đáp án câu ${ids.sort((a, b) => a - b).join(', ')}`,
+        message: `[Bộ ${BANKS[bank].label}] Sửa đáp án câu ${ids.sort((a, b) => a - b).join(', ')}`,
         content: b64encode(JSON.stringify(merged, null, 2) + '\n'),
         branch: GH.branch,
         ...(sha ? { sha } : {}),
@@ -851,7 +853,7 @@
     const bt = e.target.closest('[data-bank]');
     if (bt) {
       e.preventDefault();
-      if (bt.dataset.bank !== bank) location.hash = bt.dataset.bank;
+      if (bt.dataset.bank !== bank) location.hash = BANKS[bt.dataset.bank].hash;
       else go('home');
       return;
     }
@@ -982,7 +984,7 @@
     browseState = { q: '', set: 'all', filter: 'all', limit: 30 };
     gridOpen = false;
     view = 'home';
-    document.title = `Ôn tập Sản phụ khoa · ${BANKS[b].label}`;
+    document.title = `Ôn tập Sản phụ khoa · Bộ ${BANKS[b].label}`;
     Q = [];
     byId.clear();
     render();
@@ -1012,11 +1014,13 @@
   }
 
   const bankFromHash = () => {
-    const h = location.hash.replace('#', '');
-    return BANK_KEYS.includes(h) ? h : null;
+    const h = location.hash.replace('#', '').toLowerCase();
+    // Nhận cả link cũ (#sang, #xuan).
+    return BANK_KEYS.find((k) => BANKS[k].hash === h || k === h) || null;
   };
   window.addEventListener('hashchange', () => {
     const b = bankFromHash();
+    if (b && location.hash !== `#${BANKS[b].hash}`) history.replaceState(null, '', `#${BANKS[b].hash}`);
     if (b && b !== bank) activateBank(b);
   });
 
@@ -1028,6 +1032,6 @@
 
   let first = bankFromHash() || localStorage.getItem(LAST_BANK_KEY);
   if (!BANK_KEYS.includes(first)) first = 'sang';
-  if (location.hash.replace('#', '') !== first) history.replaceState(null, '', `#${first}`);
+  if (location.hash.replace('#', '') !== BANKS[first].hash) history.replaceState(null, '', `#${BANKS[first].hash}`);
   activateBank(first);
 })();

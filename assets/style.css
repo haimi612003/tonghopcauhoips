@@ -79,6 +79,7 @@ a { color: var(--accent); }
   display: flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--surface-2); flex: none;
 }
 .banktabs a {
+  min-width: 52px; text-align: center;
   padding: 5px 14px; border-radius: 999px; color: var(--muted); text-decoration: none; font-weight: 600; font-size: 15px; white-space: nowrap;
 }
 .banktabs a:hover { color: var(--text); }
